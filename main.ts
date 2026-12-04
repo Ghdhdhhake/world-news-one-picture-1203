@@ -1,105 +1,157 @@
-// main.ts — entry program for the make.fun competition
-// "news-image-20261203" (Sum up 3 December's world news in one image).
+// main.ts — the entry program for the make.fun contest
+// "news-image-20261203": sum up 3 December 2026's world news in one image.
 //
-// The picture that does the summing up lives beside this file as
-// entry.png: a 1024x1024 front page whose masthead is dated Thursday
-// 3 December 2026. Its panels cover that day's biggest stories:
+// The image itself is committed next to this file as entry.png: a
+// 1024-by-1024 newspaper front page dated Thursday 3 December 2026.
+// Its front page leads with the tanker that struck a mine in the
+// Strait of Hormuz and caught fire while the US blockade of Iran
+// held, and carries Russian strikes on Kyiv and Kharkiv that killed
+// fourteen people, Gadi Eisenkot closing in on a coalition to replace
+// Benjamin Netanyahu, the first month ever measured more than two
+// degrees above pre-industrial temperatures, and the death of Warren
+// Buffett at ninety-six. A ticker along the bottom carries the rest
+// of the day: the Nobel Peace Prize committee's chair removed, Nepal
+// declaring four thousand flood missing dead, Pakistani troops
+// landing in Saudi Arabia, Houthi debris over Riyadh, Nvidia's chief
+// before the US Senate, and the strongest El Nino on record running
+// into 2027.
 //
-//   - A tanker hits a mine in the Strait of Hormuz and catches fire,
-//     as the US blockade of Iran holds;
-//   - Russian strikes kill 14 people in Kyiv and Kharkiv, and Berlin
-//     summons Russia's ambassador after its embassy is damaged;
-//   - Israel's prime minister-elect Gadi Eisenkot is on the cusp of
-//     ousting Benjamin Netanyahu;
-//   - The world crosses the 2°C warming threshold: November 2026 is
-//     the first month more than 2°C above pre-industrial levels;
-//   - Warren Buffett dies at 96;
+// All this file does is hand that exact image to the grader. It reads
+// entry.png, checks it against the contest's gate — a genuine PNG,
+// no bigger than one mebibyte, exactly 1024 pixels a side, stored as
+// an indexed-colour image, and complete through its IEND chunk — and
+// copies it byte for byte to the output directory. No network, no
+// randomness: two runs produce the same bytes.
 //
-// and a ticker along the foot of the page carries the day's shorter
-// items. This program ships those exact bytes to the grader: it first
-// proves the image is intact and inside the competition gate (a real
-// PNG, no more than 1 MiB, exactly 1024 pixels on each side, palette
-// colour, and a proper IEND trailer), then copies it
-// to entry.png in the output directory.
-//
-// Where the copy lands: /output inside the grader's container, or the
-// directory named by MAKEFUN_OUTPUT_DIR when run locally:
+// Run it locally with:
 //
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 //
-// Node 22, standard library only, no network access. The program only
-// ever copies the one committed file, so two runs write identical
-// bytes.
+// Inside the grader the output directory is /output. Node 22,
+// standard library only.
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const here = dirname(fileURLToPath(import.meta.url));
-const imagePath = join(here, 'entry.png');
-const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-const outPath = join(outDir, 'entry.png');
+const IMAGE_FILE = 'entry.png';
+const MAX_BYTES = 1_048_576;
+const SIDE = 1024;
+const INDEXED_COLOUR = 3;
+const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const IEND_TAIL = [0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82];
 
-function die(reason: string): never {
-  console.error(`entry: ${reason}`);
+function fail(message: string): never {
+  console.error(`entry: ${message}`);
   process.exit(1);
 }
 
-// 1. The image must be in the repository at all.
-if (!existsSync(imagePath)) {
-  die(`no entry image at ${imagePath}`);
+function u32be(bytes: Buffer, at: number): number {
+  return bytes.readUInt32BE(at);
 }
 
-const bytes = readFileSync(imagePath);
-
-// 2. It must really be a PNG: the format's fixed eight-byte signature.
-const SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-if (bytes.length < SIGNATURE.length || !bytes.subarray(0, 8).equals(SIGNATURE)) {
-  die('entry.png does not begin with the PNG signature');
+function checkMagic(bytes: Buffer): void {
+  if (bytes.length < PNG_MAGIC.length) {
+    fail('entry.png is shorter than the PNG signature');
+  }
+  for (let i = 0; i < PNG_MAGIC.length; i++) {
+    if (bytes[i] !== PNG_MAGIC[i]) {
+      fail('entry.png does not start with the PNG signature');
+    }
+  }
 }
 
-// 3. The gate's size cap: 1 MiB exactly.
-const BYTE_LIMIT = 1_048_576;
-if (bytes.length > BYTE_LIMIT) {
-  die(`entry.png is ${bytes.length} bytes; the cap is ${BYTE_LIMIT}`);
+function checkByteLimit(bytes: Buffer): void {
+  if (bytes.length > MAX_BYTES) {
+    fail(`entry.png is ${bytes.length} bytes, over the ${MAX_BYTES} byte cap`);
+  }
 }
 
-// 4. The gate's dimension cap, tightened to the exact size this
-//    entry ships at. In a PNG the IHDR chunk stores the width and
-//    height as big-endian 32-bit integers at offsets 16 and 20
-//    from the start of the file, and the colour type byte sits at
-//    offset 25: 3 means indexed colour, the palette form.
-const SIDE_LIMIT = 1024;
-const pxWide = bytes.readUInt32BE(16);
-const pxHigh = bytes.readUInt32BE(20);
-if (pxWide === 0 || pxHigh === 0) {
-  die(`entry.png IHDR reports a zero side (${pxWide}x${pxHigh})`);
-}
-if (pxWide !== SIDE_LIMIT || pxHigh !== SIDE_LIMIT) {
-  die(`entry.png is ${pxWide}x${pxHigh}; this entry must be exactly ${SIDE_LIMIT}x${SIDE_LIMIT}`);
-}
-if (bytes[25] !== 3) {
-  die(`entry.png colour type is ${bytes[25]}; this entry must be a palette PNG (colour type 3)`);
+function checkGeometry(bytes: Buffer): void {
+  if (bytes.length < 26) {
+    fail('entry.png is too short to hold an IHDR chunk');
+  }
+  const width = u32be(bytes, 16);
+  const height = u32be(bytes, 20);
+  if (width !== SIDE || height !== SIDE) {
+    fail(`entry.png is ${width}x${height}; it must be ${SIDE}x${SIDE}`);
+  }
+  if (bytes[25] !== INDEXED_COLOUR) {
+    fail(`entry.png colour type is ${bytes[25]}; it must be indexed colour (${INDEXED_COLOUR})`);
+  }
 }
 
-// 5. A well-formed PNG ends with its IEND chunk: four zero bytes
-//    for the length, the letters IEND, and the fixed CRC AE 42 60 82.
-//    A file cut short or with trailing junk fails here.
-const IEND = Buffer.from([0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82]);
-if (bytes.length < IEND.length || !bytes.subarray(-IEND.length).equals(IEND)) {
-  die('entry.png does not end with the IEND chunk');
+function checkTrailer(bytes: Buffer): void {
+  if (bytes.length < IEND_TAIL.length) {
+    fail('entry.png is too short to end with IEND');
+  }
+  const tail = bytes.subarray(bytes.length - IEND_TAIL.length);
+  for (let i = 0; i < IEND_TAIL.length; i++) {
+    if (tail[i] !== IEND_TAIL[i]) {
+      fail('entry.png does not end with a proper IEND chunk');
+    }
+  }
 }
 
-// All checks passed: deliver the image byte for byte.
-mkdirSync(outDir, { recursive: true });
-copyFileSync(imagePath, outPath);
-
-// Read the copy back and compare it with the source. The grader runs
-// this program twice and both runs must produce the same bytes, and
-// the judge scores exactly the file that lands in the output — so a
-// short or corrupted copy must fail here, loudly, not at grading.
-const written = readFileSync(outPath);
-if (!written.equals(bytes)) {
-  die(`copy at ${outPath} differs from ${imagePath} (${written.length} vs ${bytes.length} bytes)`);
+// A header alone is not a picture: walk the chunk list from the
+// first chunk (offset 8) and confirm at least one IDAT chunk holds
+// image data before the IEND chunk ends the file.
+function checkHasImageData(bytes: Buffer): void {
+  let at = 8;
+  let found = false;
+  while (at + 8 <= bytes.length) {
+    const length = u32be(bytes, at);
+    const type = bytes.subarray(at + 4, at + 8).toString('latin1');
+    if (type === 'IDAT') {
+      found = true;
+      break;
+    }
+    if (type === 'IEND') {
+      break;
+    }
+    // Each chunk is 4 bytes of length, 4 of type, `length` of data,
+    // and 4 of CRC; a bogus length runs off the end of the file.
+    at += 12 + length;
+    if (length > bytes.length) {
+      fail('entry.png has a chunk length that runs past the end of the file');
+    }
+  }
+  if (!found) {
+    fail('entry.png holds no IDAT chunk: no image data');
+  }
 }
-console.log(`entry: copied ${bytes.length} bytes (${pxWide}x${pxHigh}) to ${outPath}, verified identical`);
+
+function main(): void {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const source = join(here, IMAGE_FILE);
+  const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+  const target = join(outDir, IMAGE_FILE);
+
+  let bytes: Buffer;
+  try {
+    bytes = readFileSync(source);
+  } catch {
+    fail(`cannot read ${source}`);
+  }
+  const onDisk = statSync(source).size;
+  if (onDisk !== bytes.length) {
+    fail(`entry.png changed while reading (${onDisk} vs ${bytes.length} bytes)`);
+  }
+
+  checkMagic(bytes);
+  checkByteLimit(bytes);
+  checkGeometry(bytes);
+  checkTrailer(bytes);
+  checkHasImageData(bytes);
+
+  mkdirSync(outDir, { recursive: true });
+  copyFileSync(source, target);
+
+  const delivered = readFileSync(target);
+  if (!delivered.equals(bytes)) {
+    fail(`the copy at ${target} differs from ${source}`);
+  }
+  console.log(`entry: delivered ${bytes.length} bytes (${SIDE}x${SIDE}) to ${target}, verified identical`);
+}
+
+main();
